@@ -365,6 +365,24 @@ function reportClientError(payload) {
             console.debug('[benign error suppressed]', __masked);
             return;
         }
+// Unhandled rejections thrown by native browser APIs whose stacks carry
+        // ONLY [native code] frames and no script URL — e.g. video.js
+        // Picture-in-Picture on iOS rejecting with "The request is not triggered
+        // by a user activation". Nothing points to a script of ours, so there is
+        // nothing to catch or fix; keep it off the dashboard. Real JS errors
+        // always reference a script URL and still report.
+        if (String(payload.source || '') === 'unhandledrejection' && payload.stack && !/:\/\/|\.js\b/.test(String(payload.stack || ''))) {
+            console.debug('[benign error suppressed]', payload.message);
+            return;
+        }
+        // video.js http-streaming transmuxer race (known VHS worker issue in the
+        // pinned unpkg build): the worker constructs a typed array on a buffer
+        // that was already transferred — a player-internal glitch, not our code.
+        // Scoped to videojs frames so the same error in OUR code would still report.
+        if (/detached or out-of-bounds ArrayBuffer/i.test(String(payload.message || '')) && /videojs/i.test(String(payload.source || '') + String(payload.stack || ''))) {
+            console.debug('[benign error suppressed]', payload.message);
+            return;
+        }
         // Native-API rejections with no JS frame at all (empty stack — e.g.
         // "The operation is not supported." from a media element inside a
         // player lib, or an injected extension script): no JS frame exists to
