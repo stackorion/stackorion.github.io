@@ -238,6 +238,14 @@ function __reportClientError(message, source, line, column, stack) {
             console.debug('[benign error suppressed]', message);
             return;
         }
+        // Off-page script scanners (link-preview bots, in-app debug tools):
+        // they re-evaluate inline scripts at about:blank with no page DOM, so
+        // element lookups are null and nothing meaningful can be attributed.
+        // Real page errors never carry about:blank frames.
+        if (/about:blank/i.test(String(stack || ''))) {
+            console.debug('[benign error suppressed]', message);
+            return;
+        }
         // Injected third-party code (extensions): errors carry no source URL.
         if ((!source || source === 'undefined') && !/:\d+:\d+|:\/\/|\.js/.test(String(stack || ''))) {
             console.debug('[benign error suppressed]', message);
@@ -302,6 +310,7 @@ window.addEventListener('unhandledrejection', function(e) {
         
         // Update status message
         function updateStatus(message, subtext = '') {
+            if (!gateStatus || !gateSubtext) return; // DOM-less scan/edge: elements absent
             gateStatus.textContent = message;
             gateSubtext.textContent = subtext;
         }
@@ -309,6 +318,7 @@ window.addEventListener('unhandledrejection', function(e) {
         // Remove gate with fade animation
         function removeGate() {
             const gate = document.getElementById('instant-gate');
+            if (!gate) return; // DOM-less scan/edge: element absent
             gate.classList.add('fade-out');
             setTimeout(() => gate.remove(), 400);
         }

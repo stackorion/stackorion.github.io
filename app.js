@@ -345,6 +345,14 @@ function reportClientError(payload) {
             console.debug('[benign error suppressed]', payload.message);
             return;
         }
+        // Off-page script scanners (link-preview bots, in-app debug tools):
+        // they re-evaluate inline scripts at about:blank with no page DOM, so
+        // element lookups are null and nothing meaningful can be attributed.
+        // Real page errors never carry about:blank frames.
+        if (/about:blank/i.test(String(stack || ''))) {
+            console.debug('[benign error suppressed]', message);
+            return;
+        }
         // Injected third-party code (extensions): errors carry no source URL.
         const __src = String(payload.source || '');
         if ((!__src || __src === 'undefined') && !/:\d+:\d+|:\/\/|\.js/.test(String(payload.stack || ''))) {
