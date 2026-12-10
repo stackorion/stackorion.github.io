@@ -181,7 +181,11 @@ function __reportClientError(message, source, line, column, stack) {
         // by a user activation". Nothing points to a script of ours, so there is
         // nothing to catch or fix; keep it off the dashboard. Real JS errors
         // always reference a script URL and still report.
-        if (source === 'unhandledrejection' && stack && !/:\/\/|\.js\b/.test(String(stack || ''))) {
+        // Backslash-free on purpose: this rule also lives inside the
+        // renderSignupForm template literal, where escape processing would
+        // mangle \/ and \b into a broken regex (SyntaxError kills the whole
+        // written page's script — signup buttons go dead silently).
+        if (source === 'unhandledrejection' && stack && String(stack || '').indexOf('://') === -1 && String(stack || '').indexOf('.js') === -1) {
             console.debug('[benign error suppressed]', message);
             return;
         }
@@ -597,7 +601,11 @@ function __reportClientError(message, source, line, column, stack) {
         // by a user activation". Nothing points to a script of ours, so there is
         // nothing to catch or fix; keep it off the dashboard. Real JS errors
         // always reference a script URL and still report.
-        if (source === 'unhandledrejection' && stack && !/:\/\/|\.js\b/.test(String(stack || ''))) {
+        // Backslash-free on purpose: this rule also lives inside the
+        // renderSignupForm template literal, where escape processing would
+        // mangle \/ and \b into a broken regex (SyntaxError kills the whole
+        // written page's script — signup buttons go dead silently).
+        if (source === 'unhandledrejection' && stack && String(stack || '').indexOf('://') === -1 && String(stack || '').indexOf('.js') === -1) {
             console.debug('[benign error suppressed]', message);
             return;
         }
