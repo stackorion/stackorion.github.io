@@ -121,7 +121,11 @@ const API_BASE_URL = "https://api-gateway-96c7cdb8.kiaraoct34.workers.dev/api/v1
     window.fetch = function (input, init) {
         var url = (typeof input === 'string') ? input : (input && input.url) || '';
         var api = String(API_BASE_URL || '');
-        if (!api || url.indexOf(api) !== 0 || url.indexOf('/client-error') !== -1) {
+        // Fire-and-forget telemetry (analytics, gallery views) must never trip the
+        // wake overlay: its transport errors are expected on some networks and are
+        // handled by the tracker's own breaker — never shown to the user.
+        if (!api || url.indexOf(api) !== 0 || url.indexOf('/client-error') !== -1 ||
+            url.indexOf('/analytics/track') !== -1 || url.indexOf('/gallery/log_view') !== -1) {
             return __wakeOrig(input, init);
         }
         return __wakeAttempt(input, init, 0);
@@ -1063,6 +1067,12 @@ class VideoAnalyticsTracker {
         this.batchInterval = 30000; // Send batch every 30 seconds
         this.tierIdCache = new Map(); // Cache videoId -> numeric tierId
         this.sessionIdCache = new Map();  // ✅ NEW: Track session IDs
+        // ✅ Resilience: the gateway may be transport-blocked for some users
+        // (QUIC protocol errors, connection resets). These keep telemetry working
+        // without spamming the console or losing everything.
+        this.maxQueue = 150;           // cap re-queued events during an outage
+        this.consecutiveFails = 0;     // 3 strikes = gateway treated as unreachable
+        this.breakerUntil = 0;         // while in the future, sends pause quietly
         this.startBatchTimer();
     }
 
@@ -1119,6 +1129,7 @@ class VideoAnalyticsTracker {
         };
 
         this.batchQueue.push(eventData);
+        if (this.batchQueue.length > this.maxQueue) this.batchQueue.shift(); // drop oldest
 
         // Send immediately for critical events
         if (event === 'play' || event === 'ended' || event === 'error') {
@@ -1158,22 +1169,44 @@ class VideoAnalyticsTracker {
 
         if (this.batchQueue.length === 0) return;
 
+        // ✅ Circuit breaker: while the gateway is treated as unreachable, pause
+        // quietly — the 30s batch timer retries naturally once it expires.
+        if (Date.now() < this.breakerUntil) return;
+
         const batch = [...this.batchQueue];
         this.batchQueue = [];
         const token = safeStorage.getItem('lustroom_jwt');
         if (!token) return;
 
+        // ✅ Abort after 8s: a black-holed connection (blocked QUIC / reset) would
+        // otherwise leave the request hanging for minutes.
+        const controller = typeof AbortController !== 'undefined' ? new AbortController() : null;
+        const timeoutId = controller ? setTimeout(() => controller.abort(), 8000) : null;
+
         try {
             const response = await fetch(`${API_BASE_URL}/analytics/track`, {
                 method: 'POST',
+                keepalive: true,
+                signal: controller ? controller.signal : undefined,
                 headers: {
                     'Content-Type': 'application/json',
                     'Authorization': `Bearer ${token}`
                 },
                 body: JSON.stringify({ events: batch })
             });
+            if (timeoutId) clearTimeout(timeoutId);
 
             const data = await safeJson(response);
+
+            // ✅ The gateway answered — the link works, clear the failure count.
+            if (response.status < 500) this.consecutiveFails = 0;
+            if (response.status >= 500) {
+                // Server-side hiccup (Render cold start, 503 from the proxy): keep
+                // the events and let the next timer tick retry.
+                this.__requeue(batch);
+                this.__registerFailure();
+                return;
+            }
 
             // ✅ Fix 2 (Feedback Loop): Server tells browser the current switch state
             if (data.collect_analytics) {
@@ -1187,7 +1220,30 @@ class VideoAnalyticsTracker {
                 }
             }
         } catch (error) {
-            // Silently handle errors
+            if (timeoutId) clearTimeout(timeoutId);
+            // ✅ Network-level failure (QUIC protocol error, connection reset, DNS,
+            // timeout): events are not lost — re-queue (capped) and count a strike.
+            this.__requeue(batch);
+            this.__registerFailure();
+        }
+    }
+
+    // ✅ Puts a batch back at the front of the queue (oldest events first), capped
+    // so a long outage cannot grow the queue without bound.
+    __requeue(batch) {
+        this.batchQueue = batch.concat(this.batchQueue);
+        if (this.batchQueue.length > this.maxQueue) {
+            this.batchQueue = this.batchQueue.slice(-this.maxQueue);
+        }
+    }
+
+    // ✅ After 3 consecutive failures, pause sending for 5 minutes. One quiet debug
+    // log instead of repeated console errors; the timer resumes automatically.
+    __registerFailure() {
+        this.consecutiveFails++;
+        if (this.consecutiveFails >= 3) {
+            this.breakerUntil = Date.now() + 5 * 60 * 1000;
+            console.debug('Analytics: gateway unreachable — pausing sends for 5 min (events keep queueing, capped).');
         }
     }
 
